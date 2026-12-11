@@ -1,0 +1,5 @@
+{
+  "_comment": "Central PhoneBox template. Deep-merged over each device's config.json by provision.sh: objects merge, arrays and scalars replace. Never put lan.token / lan.webhookToken here (stripped anyway: they are per-device pairing secrets).",
+  "lan": { "enabled": true, "port": 8766 },
+  "updates": { "auto": true }
+}
