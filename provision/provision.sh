@@ -9,8 +9,8 @@
 #
 # Options:
 #   --template <url|file>   template config (default: $PHONEBOX_TEMPLATE, else provision/config.template.json in this repo)
-#   --lan-cidr <cidr>       allow the Wi-Fi port only from this network (default: the computer's directly attached
-#                           IPv4 networks); "any" opens it to everyone
+#   --lan-cidr <cidr>       optional: allow the Wi-Fi port only from this network (default: open to everyone,
+#                           since the firewall lives at the router/edge)
 #   --no-firewall           do not touch ufw / firewalld
 #   --no-install            only apply the template + firewall (PhoneBox already installed)
 #   --no-phone              pass through to setup.sh: skip installing the phone app over USB
@@ -36,7 +36,7 @@ run() { if [ "$dry" = 1 ]; then echo "    would run: $*"; else "$@"; fi; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --template) [ $# -ge 2 ] || die "--template needs a value"; template="$2"; shift ;;
-    --lan-cidr) [ $# -ge 2 ] || die "--lan-cidr needs a value"; cidr="$2"; shift ;;
+    --lan-cidr) [ $# -ge 2 ] || die "--lan-cidr needs a value"; cidr="$2"; [ "$cidr" != any ] || cidr=""; shift ;;
     --no-firewall) firewall=0 ;;
     --no-install) install=0 ;;
     --no-phone) setup_args+=(--no-phone) ;;
@@ -103,20 +103,19 @@ port="$(jq -r '.lan.port // 8766' "$tmp/merged.json")"
 lan_on="$(jq -r '.lan.enabled // false' "$tmp/merged.json")"
 
 # ---- 5. firewall ------------------------------------------------------------------------------------------------
+# Default: open the port to everyone (0.0.0.0). The real firewall is at the router/edge; --lan-cidr narrows it.
 if [ "$firewall" = 1 ] && [ "$lan_on" = true ]; then
-  say "Firewall: TCP $port for Wi-Fi pairing"
-  if [ -z "$cidr" ]; then
-    cidr="$(ip -4 -o route show scope link 2>/dev/null | awk '$1 ~ /\// && $1 !~ /^169\.254/ {print $1}' | sort -u | tr '\n' ' ')"
-  fi
-  [ "$cidr" != any ] || cidr=""
+  say "Firewall: TCP $port for Wi-Fi pairing (${cidr:-from anywhere})"
   if have ufw; then
-    if [ "$dry" = 0 ] && ! sudo ufw status 2>/dev/null | grep -q "Status: active"; then warn "ufw is installed but inactive: no rule needed."
-    elif [ -z "$cidr" ]; then run sudo ufw allow "$port/tcp" comment phonebox
-    else for c in $cidr; do run sudo ufw allow from "$c" to any port "$port" proto tcp comment phonebox; done; fi
-    ok "ufw handled"
+    st="$(sudo ufw status 2>&1)" || { warn "could not read ufw status (sudo failed?): $st"; st=""; }
+    if [ "$dry" = 0 ] && [ -n "$st" ] && ! printf '%s' "$st" | grep -q "Status: active"; then
+      warn "ufw is installed but inactive: no rule needed."
+    elif [ -n "$cidr" ]; then run sudo ufw allow from "$cidr" to any port "$port" proto tcp comment phonebox
+    else run sudo ufw allow "$port/tcp" comment phonebox; fi
+    [ "$dry" = 1 ] || sudo ufw status | grep -E "^$port(/tcp)? " | head -3 | sed 's/^/    /' || true
   elif have firewall-cmd && sudo firewall-cmd --state >/dev/null 2>&1; then
     run sudo firewall-cmd --permanent --add-port="$port/tcp"; run sudo firewall-cmd --reload
-    ok "firewalld: $port/tcp open (zone-wide; narrow it with a rich rule if needed)"
+    ok "firewalld: $port/tcp open"
   else warn "no ufw/firewalld found: nothing to open."; fi
 fi
 
